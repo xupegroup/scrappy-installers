@@ -5,18 +5,24 @@
 # What it does (idempotent — re-run is safe):
 #   1. Installs Docker + compose plugin if missing
 #   2. Prompts for a Scrappy worker token (the only secret you type)
-#   3. Calls api.scrappy.hu/v1/internal/bootstrap with that token to fetch
-#      GHCR pull credentials — workers never need direct S3 / registry creds
+#   3. Calls api.scrappy.hu/v1/internal/bootstrap with that token to learn
+#      where to pull the worker image from: the API's own registry proxy
+#      (current), or GHCR with a shared PAT (APIs older than the proxy)
 #   4. Writes /opt/scrappy/worker.env (mode 600)
 #   5. Writes /opt/scrappy/docker-compose.yml (worker + watchtower), with
 #      the host's name and /opt/scrappy/host-info (inventory, host disk)
 #      mounted read-only into the worker
-#   6. docker login ghcr.io with the bootstrap-issued PAT
+#   6. docker login to that registry. With the proxy the password is this
+#      machine's own worker token: no shared credential on the host, and
+#      disabling or deleting the worker in the admin also cuts image pulls.
 #   7. docker compose pull && up -d
 #   8. Tails the worker log briefly to confirm boot
 #
-# After the first run, no manual updates are needed: Watchtower polls GHCR
-# every 5 min and rolls the container automatically when a new image lands.
+# After the first run, no manual updates are needed: Watchtower polls the
+# registry every 5 min and rolls the container when a new image lands.
+#
+# Re-running on a machine installed before the proxy moves it over: new
+# login, `docker logout ghcr.io`, new image reference, old image removed.
 #
 # Usage:
 #   sudo ./install-worker.sh
@@ -37,7 +43,7 @@ SCRAPPY_DIR=/opt/scrappy
 WORKER_ENV="${SCRAPPY_DIR}/worker.env"
 HOST_INFO_DIR="${SCRAPPY_DIR}/host-info"
 COMPOSE_FILE="${SCRAPPY_DIR}/docker-compose.yml"
-WORKER_IMAGE=ghcr.io/xupegroup/scrappy-worker:latest
+LEGACY_IMAGE=ghcr.io/xupegroup/scrappy-worker
 
 # Hardcoded defaults — env-var override stays available for dev/staging.
 API_BASE_URL=${API_BASE_URL:-https://api.scrappy.hu}
@@ -90,7 +96,7 @@ fi
 prompt_secret WORKER_TOKEN "Worker token (wk_live_...)"
 
 # ─── 3. Bootstrap call ───────────────────────────────────────────────────
-step "Fetching registry credentials from ${API_BASE_URL}"
+step "Asking ${API_BASE_URL} where to pull the worker image from"
 BOOTSTRAP_URL="${API_BASE_URL%/}/v1/internal/bootstrap"
 BOOTSTRAP_RESPONSE=$(curl -fsS -X POST \
   -H "X-Worker-Token: ${WORKER_TOKEN}" \
@@ -98,12 +104,20 @@ BOOTSTRAP_RESPONSE=$(curl -fsS -X POST \
   "$BOOTSTRAP_URL" \
   || fail "Bootstrap call failed — is the worker token valid? Is ${BOOTSTRAP_URL} reachable?")
 
+REGISTRY=$(printf '%s' "$BOOTSTRAP_RESPONSE" | jq -r '.registry // empty')
+PROXY_IMAGE=$(printf '%s' "$BOOTSTRAP_RESPONSE" | jq -r '.worker_image // empty')
 GHCR_USER=$(printf '%s' "$BOOTSTRAP_RESPONSE" | jq -r '.ghcr_user // empty')
 GHCR_PAT=$(printf '%s' "$BOOTSTRAP_RESPONSE" | jq -r '.ghcr_pat // empty')
-if [[ -z "$GHCR_USER" || -z "$GHCR_PAT" ]]; then
-  fail "Bootstrap response missing ghcr_user / ghcr_pat — check API GHCR_USERNAME and GHCR_PAT envs."
+if [[ -n "$REGISTRY" && -n "$PROXY_IMAGE" ]]; then
+  WORKER_IMAGE=$PROXY_IMAGE
+  ok "Registry proxy: ${WORKER_IMAGE} (login with this worker's token)"
+elif [[ -n "$GHCR_USER" && -n "$GHCR_PAT" ]]; then
+  REGISTRY=ghcr.io
+  WORKER_IMAGE=${LEGACY_IMAGE}:latest
+  warn "API without the registry proxy: pulling from GHCR with the shared PAT"
+else
+  fail "Bootstrap response has neither registry + worker_image nor ghcr_user + ghcr_pat."
 fi
-ok "Bootstrap creds received (user: ${GHCR_USER})"
 
 # ─── 4. /opt/scrappy ─────────────────────────────────────────────────────
 step "Provisioning ${SCRAPPY_DIR}"
@@ -177,9 +191,12 @@ services:
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # Mount the host's docker config so Watchtower can pull from private GHCR.
-      - /root/.docker/config.json:/config.json:ro
+      # The host's docker login, for pulling from the private registry.
+      # The directory, not config.json itself: docker login replaces the
+      # file, and a file bind mount would keep showing the old login.
+      - /root/.docker:/docker-config:ro
     environment:
+      DOCKER_CONFIG: /docker-config
       WATCHTOWER_LABEL_ENABLE: "true"
       # Poll every 5 minutes. New :latest digest from CI rolls out within
       # one cycle. Tune up if you want faster propagation.
@@ -192,10 +209,31 @@ services:
 EOF
 ok "Wrote ${COMPOSE_FILE}"
 
-# ─── 7. GHCR login ───────────────────────────────────────────────────────
-step "Authenticating to ghcr.io"
-echo "$GHCR_PAT" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
-ok "docker login ghcr.io OK"
+# ─── 7. Registry login ───────────────────────────────────────────────────
+# Dev / test ISOs talk to an http:// API; Docker only uses a plain-http
+# registry when it is listed as insecure (localhost always is). Production
+# (https) never gets here.
+if [[ "$REGISTRY" != ghcr.io && "$API_BASE_URL" == http://* \
+      && "$REGISTRY" != localhost:* && "$REGISTRY" != 127.0.0.1:* ]]; then
+  DAEMON_JSON=/etc/docker/daemon.json
+  if ! jq -e --arg r "$REGISTRY" '(."insecure-registries" // []) | index($r)' "$DAEMON_JSON" >/dev/null 2>&1; then
+    warn "http:// API: allowing ${REGISTRY} as an insecure registry (dev only)"
+    current=$( [[ -s "$DAEMON_JSON" ]] && cat "$DAEMON_JSON" || echo '{}')
+    printf '%s' "$current" | jq --arg r "$REGISTRY" '."insecure-registries" = ((."insecure-registries" // []) + [$r] | unique)' > "${DAEMON_JSON}.tmp"
+    mv "${DAEMON_JSON}.tmp" "$DAEMON_JSON"
+    systemctl restart docker
+  fi
+fi
+
+step "Logging in to ${REGISTRY}"
+if [[ "$REGISTRY" == ghcr.io ]]; then
+  printf '%s' "$GHCR_PAT" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
+else
+  printf '%s' "$WORKER_TOKEN" | docker login "$REGISTRY" -u worker --password-stdin >/dev/null
+  # A login left over from the shared-PAT era must not linger on the host.
+  docker logout ghcr.io >/dev/null 2>&1 || true
+fi
+ok "docker login ${REGISTRY} OK"
 
 # ─── 8. Pull + start ─────────────────────────────────────────────────────
 step "Pulling worker image"
@@ -203,6 +241,18 @@ docker compose -f "$COMPOSE_FILE" pull
 step "Starting worker + watchtower"
 docker compose -f "$COMPOSE_FILE" up -d
 ok "docker compose up -d done"
+
+if [[ "$REGISTRY" != ghcr.io ]]; then
+  # Moved over from GHCR: the old image (~3.5 GB) is no longer referenced
+  # and Watchtower only cleans up images it replaced itself.
+  old=$(docker images --format '{{.Repository}}:{{.Tag}}' "$LEGACY_IMAGE")
+  if [[ -n "$old" ]]; then
+    # shellcheck disable=SC2086
+    docker image rm $old >/dev/null 2>&1 || true
+    docker image prune -f >/dev/null 2>&1 || true
+    ok "Removed the old ${LEGACY_IMAGE} image"
+  fi
+fi
 
 # ─── 9. Verify ───────────────────────────────────────────────────────────
 step "Waiting 6s for boot, then tailing worker log"
@@ -219,15 +269,13 @@ Useful commands:
   docker logs -f scrappy-watchtower    # update daemon log
   docker compose -f /opt/scrappy/docker-compose.yml ps
 
-To rotate the worker token: edit /opt/scrappy/worker.env, then
-  docker compose -f /opt/scrappy/docker-compose.yml restart worker
-
-To rotate the GHCR PAT (after the operator updates it on the control plane):
-  sudo /path/to/install-worker.sh   # re-run, picks up the new bootstrap creds
+After rotating the worker token in the admin, re-run this script with the
+new token: the image registry login uses the same token.
+  sudo install-worker.sh
 
 To uninstall completely:
   docker compose -f /opt/scrappy/docker-compose.yml down
   rm -rf /opt/scrappy
-  docker logout ghcr.io
+  docker logout api.scrappy.hu
 ──────────────────────────────────────────────────────────────────────
 EOM
