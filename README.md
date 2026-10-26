@@ -6,13 +6,13 @@ Public bootstrap scripts for the [Scrappy](https://scrappy.hu) infrastructure. T
 
 ### `install-worker.sh`
 
-Provisions a Scrappy worker on a fresh mini-PC. Sets up Docker, writes the env file, generates a docker-compose with the worker container + Watchtower for auto-updates, logs in to the private GHCR, and starts everything.
+Provisions a Scrappy worker on a fresh mini-PC. Sets up Docker, writes the env file, generates a docker-compose with the worker container + Watchtower for auto-updates, logs in to the worker image registry with the machine's own worker token, and starts everything.
 
 Prerequisites:
 - A Linux host (Ubuntu 22.04 / 24.04 tested). Root access.
 - A worker token issued from the admin UI (`wk_live_…`). **This is the only secret the operator types.**
 
-That's it. The GHCR pull credentials, S3 screenshot upload (handled by the API), and any other infrastructure secrets stay on the control plane — the mini-PC never sees them. The worker process talks to one network counterparty: `api.scrappy.hu`.
+That's it. The GitHub registry credential, S3 screenshot upload (handled by the API), and any other infrastructure secrets stay on the control plane — the mini-PC never sees them. The worker process talks to one network counterparty: `api.scrappy.hu`.
 
 Usage:
 
@@ -25,7 +25,7 @@ sudo ./install-worker.sh
 
 The script prompts for **only one thing**: the worker token. The API URL, worker name (defaults to `hostname`), and concurrency are hardcoded — they're either the same for every prod worker, or get overwritten by the API on identity confirm. After first install, Watchtower keeps the worker on the latest image automatically — polls every 5 minutes.
 
-To re-run with new config (e.g. after a GHCR PAT rotation on the control plane), just run the script again with the same worker token.
+To re-run with new config (e.g. after rotating the worker token in the admin), just run the script again with the worker token. Re-running it on a machine installed before the registry proxy moves it over to the proxy.
 
 For unusual setups (dev/staging API, custom concurrency), env vars override the defaults:
 
@@ -47,20 +47,22 @@ Provisions a self-hosted GitHub Actions runner on the production CT. See the [pr
 Mini-PCs over residential ISPs need to fetch the install script over plain HTTPS, no auth. Keeping the script here (public) while the application code stays in the private `xupegroup/scrappy` repo means:
 
 - The bootstrap step requires zero git credentials on the new host.
-- The actual worker bytes are in a private GHCR image. The script does NOT bake a PAT — it asks the control plane for a fresh one using the operator's worker token.
+- The actual worker bytes are in a private GHCR image. The script bakes no credential: the machine pulls through the API's registry proxy (`api.scrappy.hu/scrappy/worker`) with its own worker token, and the GitHub credential stays on the server.
 - Operational scripts can be reviewed by anyone considering the project; no compliance concern.
 
 ## Secrets architecture
 
-A mini-PC ends up with three things on disk, two of which the operator never types:
+A mini-PC holds exactly one secret, its own worker token:
 
 | Secret | Source | Purpose |
 |---|---|---|
-| `WORKER_TOKEN` | typed by operator into the install prompt | Authenticates worker to the API for poll / heartbeat / result / screenshot upload |
-| GHCR PAT | fetched from `/v1/internal/bootstrap` at install time | `docker login ghcr.io` so Watchtower can pull image updates |
+| `WORKER_TOKEN` | typed by the operator, or claimed by the zero-touch ISO's self-registration | Authenticates the worker to the API (poll / heartbeat / result / screenshot upload) **and** to the image registry proxy (`docker login api.scrappy.hu`, used by Watchtower for updates) |
+| (no registry credential) | — | `/v1/internal/bootstrap` tells the installer where to pull from (`registry`, `worker_image`). The GitHub registry credential lives only on the API server. |
 | (none for S3) | — | Workers don't talk to S3. Screenshot bytes go to the API which uploads. |
 
-Rotating the GHCR PAT is a control-plane operation: update `GHCR_PAT` on the prod CT, then re-run `install-worker.sh` on each mini-PC (it picks up the new value via the bootstrap call).
+Disabling or deleting a worker in the admin also stops its image pulls. After rotating a worker's token, re-run `install-worker.sh` on that machine with the new token.
+
+APIs older than the registry proxy still answer bootstrap with a shared GHCR PAT (`ghcr_user` / `ghcr_pat`); the script falls back to `docker login ghcr.io` with it.
 
 ## Updating
 
