@@ -194,3 +194,18 @@ qm set <vmid> -args '-drive file=/var/lib/vz/images/<vmid>/usb-test.raw,if=none,
 Ellenőrző lista: lásd az Outline-ban a „Scrappy worker – zero-touch telepítő” tervet.
 
 > ⚠️ **Egy jóváhagyott teszt-gép éles jobokat vesz fel.** Az éles API ellen futó teszt-VM kérését **utasítsd el**, ne hagyd jóvá. Ha mégis jóvá kell hagyni, utána **azonnal** tiltsd le a teszt-workert az admin felületen, és állítsd le a VM-et. A teljes utat a lokális stack ellen (QEMU, `-devapi` ISO) érdemes tesztelni.
+
+## Távoli SSH (Tailscale)
+
+A worker a telepítés végén belép a Scrappy tailnetbe (`tag:worker` címkével), így bárhonnan elérhető SSH-n a gép nevén, nyilvános port nélkül: `ssh kevin@scrappy-worker-xxxxxx`. A belépéshez a worker a saját worker tokenjével kér az API-tól egy **egyszer használható, 1 órán belül lejáró** kulcsot; újrafelhasználható titok se az ISO-n, se a gépen nincs. A tailnet-szabály szerint csak az admin éri el a workereket, csak a 22-es porton; a workerek semmit.
+
+- `scrappy-tailscale.service` minden induláskor lefut; ha a gép már bent van, azonnal kilép, hiba esetén 5 percenként újrapróbálja. Napló: `journalctl -u scrappy-tailscale`.
+- Ha az API-n nincs beállítva a Tailscale (`TAILSCALE_OAUTH_CLIENT_*`), csendben kihagyja.
+- Korábban telepített workeren egyszer, kézzel:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xupegroup/scrappy-installers/main/iso/files/scrappy-tailscale.sh | sudo bash
+```
+
+- Gép kitiltása: Tailscale admin → Machines → a gép → Remove.
+

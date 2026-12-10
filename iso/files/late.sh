@@ -20,9 +20,13 @@ install -D -m 0644 "${SRC}/scrappy-inventory.service"  "${T}/etc/systemd/system/
 install -D -m 0644 "${SRC}/scrappy-inventory.timer"    "${T}/etc/systemd/system/scrappy-inventory.timer"
 install -D -m 0644 "${SRC}/register.env"               "${T}/etc/scrappy/register.env"
 install -D -m 0644 "${SRC}/docker-archive-keyring.asc" "${T}/etc/apt/keyrings/docker.asc"
+install -D -m 0755 "${SRC}/scrappy-tailscale.sh"       "${T}/usr/local/sbin/scrappy-tailscale"
+install -D -m 0644 "${SRC}/scrappy-tailscale.service"  "${T}/etc/systemd/system/scrappy-tailscale.service"
+install -D -m 0644 "${SRC}/tailscale-archive-keyring.gpg" "${T}/usr/share/keyrings/tailscale-archive-keyring.gpg"
 install -d -m 0700 "${T}/var/lib/scrappy"
 curtin in-target --target="$T" -- systemctl enable \
-  scrappy-firstboot.service scrappy-register.service scrappy-inventory.timer
+  scrappy-firstboot.service scrappy-register.service scrappy-inventory.timer \
+  scrappy-tailscale.service
 
 # ─── network: DHCP on every wired port, none of them blocks boot ────────
 # Written only into /target: no netplan apply runs in the installer (that
