@@ -201,6 +201,7 @@ A worker a telepítés végén belép a Scrappy tailnetbe (`tag:worker` címkév
 
 - `scrappy-tailscale.service` minden induláskor lefut; ha a gép már bent van, azonnal kilép, hiba esetén 5 percenként újrapróbálja. Napló: `journalctl -u scrappy-tailscale`.
 - Ha az API-n nincs beállítva a Tailscale (`TAILSCALE_OAUTH_CLIENT_*`), csendben kihagyja.
+- A Tailscale-t az éjszakai automatikus frissítés (unattended-upgrades) az OS-sel együtt frissíti (`/etc/apt/apt.conf.d/53scrappy-tailscale`), mert terepen lévő gépre csak ezen át lehet bejutni. Ha egyszer bent van a gép, minden további változtatás SSH-n megy, újratelepítés nélkül.
 - Korábban telepített workeren egyszer, kézzel:
 
 ```bash

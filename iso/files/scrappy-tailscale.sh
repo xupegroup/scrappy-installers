@@ -36,9 +36,24 @@ API_BASE_URL=${API_BASE_URL%/}
 [[ "$WORKER_TOKEN" =~ ^wk_live_[A-Za-z0-9]+$ ]] || die "no valid WORKER_TOKEN in ${WORKER_ENV}"
 [[ "$API_BASE_URL" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/.*)?$ ]] || die "invalid API_BASE_URL"
 
+# Remote access is the only way into a worker in the field, so Tailscale
+# must keep working on its own: unattended-upgrades (on by default on
+# Ubuntu; the ISO adds the nightly run and reboot) updates it with the OS.
+# Written before the "already connected" exit so a re-run fixes an older
+# install too.
+keep_tailscale_updated() {
+  local conf=/etc/apt/apt.conf.d/53scrappy-tailscale
+  [[ -f "$conf" ]] && return 0
+  printf '%s\n' \
+    '// Scrappy worker: Tailscale is how the fleet is reached; keep it current.' \
+    'Unattended-Upgrade::Origins-Pattern:: "origin=Tailscale";' > "$conf"
+  chmod 0644 "$conf"
+}
+
 # ─── already in the tailnet? ────────────────────────────────────────────
 if command -v tailscale >/dev/null 2>&1 \
    && [[ "$(tailscale status --json 2>/dev/null | jq -r '.BackendState // empty')" == Running ]]; then
+  keep_tailscale_updated
   log "already connected as $(tailscale ip -4 2>/dev/null | head -n1)"
   exit 0
 fi
@@ -75,6 +90,7 @@ if ! command -v tailscale >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q tailscale
   systemctl enable --now tailscaled
 fi
+keep_tailscale_updated
 
 # ─── join ───────────────────────────────────────────────────────────────
 # The key is read from the file, never put on the command line. DNS stays
