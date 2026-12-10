@@ -111,6 +111,15 @@ Ennek az oka, hogy egy bent felejtett pendrive egy áramszünet után ne töröl
 - **Több jelölt:** ha pontosan egy NVMe van köztük, azt választja.
 - **Egyébként:** megáll, és nem töröl semmit.
 
+### Régi RAID a lemezen
+
+Ha a kiválasztott lemezen régi md RAID-maradék van (például egy inaktív `/dev/md127` egy korábbi telepítésből, vagy Intel RST „fake RAID” metaadat), a telepítő a partícionálás előtt leállítja a tömböt, és letörli a RAID-metaadatot és az aláírásokat. Enélkül a curtin a takarításnál `wipefs` hibával megállna. Csak a kiválasztott lemezhez nyúl, más lemezhez soha.
+
+- **Új telepítés:** az md RAID tag Linux-nyomnak számít, ezért ilyen lemeznél megáll, és az újratelepítés menüpontot kéri. Az Intel RST metaadatot viszont letakarítja és telepít.
+- **Újratelepítés:** mindkét esetben takarít és telepít.
+
+Ha a tömb nem állítható le, a telepítés ezzel az üzenettel áll meg: `a regi RAID nem allithato le: ... BIOS-ban a SATA/NVMe modot allitsd AHCI-ra.` Ilyenkor a BIOS-ban kell AHCI módra váltani.
+
 ## Telepítés lépésről lépésre
 
 1. BIOS, gépenként egyszer: power on after AC loss, és a boot-sorrend (USB, majd belső lemez).

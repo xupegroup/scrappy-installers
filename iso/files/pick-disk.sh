@@ -22,6 +22,12 @@
 #                never wipe a running worker.
 #   reinstall -> the disk is overwritten, whatever is on it
 #   anything else -> abort
+#
+# Before handing over the target, old md RAID (mdadm) holders on it are
+# stopped and their metadata wiped: an md array left from an earlier install
+# or Intel RST "fake RAID" (IMSM, e.g. an inactive /dev/md127) makes curtin's
+# clear-holders fail with a wipefs error and the install stops halfway. Only
+# the chosen target disk is touched, never another disk.
 
 set -euo pipefail
 
@@ -50,6 +56,62 @@ show_disks() {
 die() {
   say "HIBA: $*"
   say "A telepites leallt, egyetlen lemez sem lett torolve."
+  show_disks
+  exit 1
+}
+
+# The md arrays (/dev/mdX names) holding the disk or one of its partitions.
+md_holders() {
+  local disk=$1 md slave
+  for md in /sys/block/md*; do
+    [[ -d "$md/slaves" ]] || continue
+    for slave in "$md"/slaves/*; do
+      [[ -e "$slave" ]] || continue
+      slave=$(basename "$slave")
+      if [[ "$slave" == "$disk" || -e "/sys/block/${disk}/${slave}" ]]; then
+        basename "$md"
+        break
+      fi
+    done
+  done
+}
+
+# Stop the md arrays on the target and wipe its RAID metadata, so curtin's
+# clear-holders finds nothing to tear down. Runs only after the target is
+# final (and, in fresh mode, found free of Linux), so nothing is wiped that
+# the install would not overwrite anyway.
+clear_md() {
+  local disk=$1 md node left
+  command -v mdadm >/dev/null 2>&1 || return 0
+  # IMSM: the volumes (md126) sit on the container (md127); a container
+  # stops only after its volumes, hence the rounds.
+  for _ in 1 2 3; do
+    left=$(md_holders "$disk")
+    [[ -n "$left" ]] || break
+    for md in $left; do
+      say "regi RAID leallitasa: /dev/${md}"
+      mdadm --stop "/dev/${md}" >&2 || true
+    done
+    udevadm settle || true
+  done
+  left=$(md_holders "$disk")
+  [[ -z "$left" ]] || die_wiping "a regi RAID nem allithato le: ${left}. BIOS-ban a SATA/NVMe modot allitsd AHCI-ra."
+
+  for node in $(lsblk -nrp -o NAME "/dev/${disk}" | tac); do
+    # No superblock is not an error here.
+    mdadm --zero-superblock --force "$node" >/dev/null 2>&1 || true
+  done
+  # Partitions first, then the disk (also the IMSM metadata at its end).
+  for node in $(lsblk -nrp -o NAME "/dev/${disk}" | tac); do
+    wipefs -a "$node" >&2 || die_wiping "wipefs hiba: ${node}"
+  done
+  udevadm settle || true
+  say "/dev/${disk}: regi RAID-maradek torolve"
+}
+
+die_wiping() {
+  say "HIBA: $*"
+  say "A telepites leallt. A celmeghajto takaritasa megkezdodott, mas lemez nem valtozott."
   show_disks
   exit 1
 }
@@ -150,6 +212,19 @@ if [[ "$mode" == fresh ]]; then
     die "A lemezen (${dev}) mar van Linux-telepites. Ujratelepiteshez valaszd a masodik menupontot."
   fi
   say "${dev}: nincs rajta Linux (ures vagy pl. gyari Windows), telepitheto"
+fi
+
+# RAID leftovers: a running/inactive array on the disk, or md / IMSM
+# metadata on the disk or a partition (linux_raid_member, isw_raid_member).
+raid_traces=$(md_holders "$target")
+for node in $(lsblk -nrp -o NAME "$dev"); do
+  if blkid -p -s TYPE -o value "$node" 2>/dev/null | grep -q '_raid_member$'; then
+    raid_traces+=" ${node}"
+  fi
+done
+if [[ -n "${raid_traces// /}" ]]; then
+  say "RAID-maradek a celmeghajton: ${raid_traces}"
+  clear_md "$target"
 fi
 
 sed -i "s#${PLACEHOLDER}#${dev}#" "$CFG"
