@@ -15,6 +15,7 @@ UBUNTU_VERSION=24.04.5
 ISO_NAME="ubuntu-${UBUNTU_VERSION}-live-server-amd64.iso"
 UBUNTU_KEY_FPR=843938DF228D22F7B3742BC0D94AA3F0EFE21092   # Ubuntu CD Image Automatic Signing Key (2012)
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88   # Docker Release (CE deb)
+TAILSCALE_KEY_FPR=2596A99EAAB33821893C0A79458CA832957F5868  # Tailscale Inc. package signing key
 
 SRC=/src
 ISO_DIR="${SRC}/iso"
@@ -169,12 +170,16 @@ stage_files() {  # work dir
      "${ISO_DIR}/files/scrappy-register.sh" "${ISO_DIR}/files/scrappy-register.service" \
      "${ISO_DIR}/files/scrappy-inventory.sh" "${ISO_DIR}/files/scrappy-inventory.service" \
      "${ISO_DIR}/files/scrappy-inventory.timer" \
+     "${ISO_DIR}/files/scrappy-tailscale.sh" "${ISO_DIR}/files/scrappy-tailscale.service" \
+     "${ISO_DIR}/files/tailscale-archive-keyring.gpg" \
      "${ISO_DIR}/files/docker-archive-keyring.asc" "${SRC}/install-worker.sh" \
      "${w}/scrappy/"
   printf '# Written at ISO build time (build.sh). Not a secret.\nAPI_BASE_URL=%s\n' "$API_BASE_URL" \
     > "${w}/scrappy/register.env"
   [[ "$(key_fpr "${w}/scrappy/docker-archive-keyring.asc")" == "$DOCKER_KEY_FPR" ]] \
     || fail "docker-archive-keyring.asc fingerprint mismatch"
+  [[ "$(key_fpr "${w}/scrappy/tailscale-archive-keyring.gpg")" == "$TAILSCALE_KEY_FPR" ]] \
+    || fail "tailscale-archive-keyring.gpg fingerprint mismatch"
   ok "staged files in ${w}"
 }
 

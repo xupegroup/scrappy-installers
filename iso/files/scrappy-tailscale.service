@@ -1,0 +1,19 @@
+[Unit]
+Description=Scrappy worker: join the Scrappy tailnet (remote SSH)
+Wants=network-online.target
+After=network-online.target
+# Only once the worker is installed (it needs the worker token).
+ConditionPathExists=/opt/scrappy/worker.env
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/scrappy-tailscale
+Restart=on-failure
+RestartSec=300
+TimeoutStartSec=15min
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

@@ -235,6 +235,8 @@ install_worker() {
     date --iso-8601=seconds > "$DONE"
     show "worker installed and running"
     log "done: worker installed"
+    # Remote SSH: join the tailnet in the background (retries on its own).
+    systemctl start --no-block scrappy-tailscale.service 2>/dev/null || true
     exit 0
   fi
   # Keep the token and retry only the install, never the claim.
